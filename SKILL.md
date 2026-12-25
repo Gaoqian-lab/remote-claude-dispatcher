@@ -15,9 +15,10 @@ Dispatch tasks silently from any local AI Agent to a **Claude Code CLI** install
 
 ## Core Design & Safety Rules
 
-1. **Zero Hardcoded Secrets & Strict `0600` Enforcement**:
+1. **Zero Hardcoded Secrets & Strict Local File Protection**:
    - Never store host IPs, SSH ports, usernames, keys, or passwords inside the skill or repo.
-   - All connection settings live exclusively in the user's local `~/.config/remote-claude/config.env` (`chmod 600`). `rcd.py` refuses symlinks, non-owner files, and permissions looser than `0600`.
+   - All connection settings live exclusively in the user's local `~/.config/remote-claude/config.env`. `rcd.py` refuses symlinks and non-regular files on all platforms, and enforces current-user ownership + `0600` permissions on macOS/Linux (on native Windows, protect the user profile directory via Windows ACL).
+   - **Development & Test Environment**: Developed and verified on **macOS (Apple Silicon arm64)** dispatching to a dedicated **remote Linux host**; supports macOS, Linux, Windows WSL2 (full), and native Windows (`init / doctor / projects / run`; `sync` requires `rsync` or WSL2).
 2. **Non-Root Remote Execution & Hardened SSH**:
    - `RCD_REMOTE_USER` cannot be `root`, and remote commands verify `id -u != 0`.
    - SSH enforces `BatchMode=yes`, `ForwardAgent=no`, `ForwardX11=no`, `ClearAllForwardings=yes`, `PreferredAuthentications=publickey`, `RequestTTY=no`, and `StrictHostKeyChecking=yes` by default.
@@ -35,7 +36,7 @@ Dispatch tasks silently from any local AI Agent to a **Claude Code CLI** install
    - `--dry-run` performs a real non-writing rsync preview without creating the local directory. Real `--delete` requires `--confirm-delete` and enforces `--max-delete` (default `50`).
 6. **Explicit User Authorization & Account Compliance Guardrails**:
    - **Human-Triggered Single Runs Only**: Dispatch `run` ONLY when explicitly requested by the user (confirm before billable/quota-consuming `run`, `sync --direction push`, or `--delete`). **NEVER** schedule `rcd.py run` inside `cron`, background watchdogs, or infinite auto-retry loops.
-   - **Local Serial Execution Lock (`run.lock`)**: `rcd.py run` acquires a fail-closed exclusive local kernel lock (`~/.config/remote-claude/run.lock`, exact mode `0600`, `O_NOFOLLOW`, `fcntl.flock`). This prevents concurrent `run` invocations sharing the same local lock file (returning `concurrent_run_blocked`); it does not enforce cross-machine locking or a frequency rate limit, and if an SSH call times out the local lock is released while the remote process state remains unknown.
+   - **Local Serial Execution Lock (`run.lock`)**: `rcd.py run` acquires a fail-closed exclusive local kernel lock (`~/.config/remote-claude/run.lock`, `O_NOFOLLOW`; exact mode `0600` + `fcntl.flock` on macOS/Linux, `msvcrt.locking` on native Windows). This prevents concurrent `run` invocations sharing the same local lock file (returning `concurrent_run_blocked`); it does not enforce cross-machine locking or a frequency rate limit, and if an SSH call times out the local lock is released while the remote process state remains unknown.
    - **Official Unmodified CLI & Billing Policy**: Only invoke Anthropic's unmodified `claude -p` binary; never extract, relay, or spoof OAuth tokens. For heavy automation, CI/CD, or team workflows, configure a pay-per-token `ANTHROPIC_API_KEY` (or AWS Bedrock / Google Vertex AI) on the remote host in compliance with Anthropic's Terms of Service.
    - Never modify remote firewall, SSH daemon, or proxy/network configurations.
 

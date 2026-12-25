@@ -19,13 +19,17 @@ Running Claude Code on a clean, dedicated remote Linux host keeps your local wor
 - **Strict Project Routing**: Permanent projects map to `${RCD_REMOTE_PROJECTS_ROOT}/<project>`; ad-hoc tasks map to a unique `${RCD_REMOTE_SCRATCH_ROOT}/<YYYYMMDD-HHMMSS-rand>-<task>`.
 - **Anti-Crosstalk Sessions**: Fresh session by default; `--resume <session_id>` is bound to `(host, port, remote_user, project)` in local `0600` `history.jsonl` and blocks cross-project resume.
 - **Safe `rsync` Code Sync**: Transfers regular files/dirs only (no symlink/device/owner/perm spoofing), blocks broad/symlink local paths, protects `.env*`, DB/SQLite sidecars, private keys, and `.git`, provides real `--dry-run` previews, and guards `--delete` with `--confirm-delete` and `--max-delete`.
-- **Local Serial Execution Lock (`run.lock`)**: Uses a fail-closed exact-`0600` non-symlink kernel lock (`~/.config/remote-claude/run.lock`, `fcntl.flock`) to block concurrent local `run` calls sharing the same lock file (does not rate-limit sequential runs or coordinate across machines, and releases locally on SSH timeout while remote process state remains unknown).
-- **Fail-Closed Config Security**: Refuses symlinks and permissions looser than `0600` on `config.env`, `history.jsonl`, and `run.lock`, and forbids running remote Claude as `root`.
+- **Local Serial Execution Lock (`run.lock`)**: Uses a fail-closed non-symlink kernel lock (`~/.config/remote-claude/run.lock`; exact `0600` + `fcntl.flock` on macOS/Linux, `msvcrt.locking` on native Windows) to block concurrent local `run` calls sharing the same lock file (does not rate-limit sequential runs or coordinate across machines, and releases locally on SSH timeout while remote process state remains unknown).
+- **Fail-Closed Config Security**: Refuses symlinks and non-regular files on `config.env`, `history.jsonl`, and `run.lock` across all platforms, enforces strict `0600` + owner checks on macOS/Linux (native Windows relies on user profile ACL), and forbids running remote Claude as `root`.
 
-## Requirements
+## Requirements & OS Support
 
-- Local machine: Python 3.9+, OpenSSH client (`ssh`) with pre-verified host key in `~/.ssh/known_hosts`, `rsync` (GNU rsync 3.x recommended; macOS openrsync is supported with strict POSIX path allowlisting)
-- Remote Linux host: OpenSSH server (key-based auth, dedicated non-root user recommended), `rsync`, and `claude` CLI installed under a non-root user
+- **Development & Real-World Test Environment**: Developed and verified on **macOS (Apple Silicon arm64)** dispatching to a dedicated **remote Linux host**.
+- **Local Control Machine**:
+  - **macOS / Linux (Full Support)**: Python 3.9+, OpenSSH client (`ssh`) with pre-verified host key in `~/.ssh/known_hosts`, `rsync`.
+  - **Windows 10/11 (WSL2 Recommended for Full Support)**: Run inside WSL2 (Ubuntu) for full `init / doctor / projects / run / sync` parity.
+  - **Native Windows (PowerShell / CMD)**: Supported for `init / doctor / projects / run` using Windows built-in OpenSSH and `msvcrt.locking` for `run.lock`; `sync` requires `rsync` (install via MSYS2/cwRsync or use WSL2). Note: POSIX `0600` mode checks apply on macOS/Linux; on native Windows, ensure your user profile directory ACL restricts access to your Windows account.
+- **Remote Linux Host**: OpenSSH server (key-based auth, dedicated non-root user recommended), `rsync`, and `claude` CLI installed under a non-root user.
 
 ## Quick Start
 

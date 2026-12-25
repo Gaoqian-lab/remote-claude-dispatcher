@@ -1,4 +1,4 @@
-# Remote Claude Dispatcher · 远程 Claude Code 静默调度与代码同步 (`v1.1.0`)
+# Remote Claude Dispatcher · 远程 Claude Code 静默调度与代码同步 (`v1.2.0`)
 
 > **提供一种给本地 Antigravity 等 Agent 挂上远程 Claude Code（含 Opus）额度的工程方案**  
 > **零第三方依赖（纯 Python 3 标准库） · 100% MIT 开源 · 17 项自动化测试覆盖**  
@@ -22,8 +22,13 @@
 - **网络环境基础**：
   - **本地 → 远程连通**：本地电脑可通过 **SSH 密钥免密登录** 稳定直连远程主机（公网 IP、域名或局域网均可，建议配好防火墙与固定访问规则）。
   - **远程 → Claude 网络**：远程执行端需具备与账号归属区域一致的稳定 Anthropic（Claude）官方网络访问环境。
+- **开发与实测环境 & 各系统支持说明**：
+  - **开发实测环境**：本技能全部开发、自动化测试与真机实测均在 **macOS（Apple Silicon arm64）+ 远程 Linux 主机** 下完成。
+  - **macOS / Linux（完整支持）**：原生支持 `init / doctor / projects / run / sync` 全部功能。
+  - **Windows 10/11（强烈推荐 WSL2）**：在 **WSL2（如 Ubuntu）** 中可 100% 完整使用全部功能（含 `sync`）。
+  - **原生 Windows（PowerShell / CMD）**：`v1.2.0` 已适配 Windows `msvcrt` 排他锁与本地文件校验，可直接使用 Windows 自带 OpenSSH 运行 `init / doctor / projects / run`；如需 `sync` 增量同步，请安装 MSYS2 / cwRsync 或改在 WSL2 中运行（原生 Windows 无 POSIX `0600` 位，请确保当前 Windows 用户目录 ACL 仅限本人访问）。
 - **本地控制端配置**：
-  - 安装 **Python 3.9+**、**OpenSSH 客户端（`ssh`）**、**`rsync`**（macOS / Linux 默认或通过 Homebrew / apt 安装）。
+  - 安装 **Python 3.9+**、**OpenSSH 客户端（`ssh`）**、**`rsync`**（macOS / Linux / WSL2 默认或通过 Homebrew / apt 安装；原生 Windows 10/11 已自带 OpenSSH，仅 `sync` 需额外装 `rsync`）。
   - 配置好免密 SSH 私钥，并提前手动连一次远程主机（或执行 `ssh-keyscan`），确保远程主机指纹已写入本地 `~/.ssh/known_hosts`（本工具默认开启 `StrictHostKeyChecking=yes` 与 `BatchMode=yes`，绝不接受交互式输密码）。
 - **远程执行端配置**：
   - 安装 **OpenSSH 服务端**（开启密钥认证）、**`rsync`**。

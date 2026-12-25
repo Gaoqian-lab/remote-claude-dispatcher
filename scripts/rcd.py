@@ -30,6 +30,11 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None
 
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX fallback
+    msvcrt = None
+
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "remote-claude"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.env"
 DEFAULT_HISTORY_PATH = DEFAULT_CONFIG_DIR / "history.jsonl"
@@ -201,11 +206,12 @@ def check_private_file(path: Path, field: str) -> None:
         raise ConfigError(f"{field} must be a regular file: {path}")
     if hasattr(os, "getuid") and st.st_uid != os.getuid():
         raise ConfigError(f"{field} must be owned by current user: {path}")
-    mode = stat.S_IMODE(st.st_mode)
-    if (mode & 0o077) != 0:
-        raise ConfigError(
-            f"{field} permissions {oct(mode)} are too open. Run: chmod 600 {shlex.quote(str(path))}"
-        )
+    if os.name != "nt":
+        mode = stat.S_IMODE(st.st_mode)
+        if (mode & 0o077) != 0:
+            raise ConfigError(
+                f"{field} permissions {oct(mode)} are too open. Run: chmod 600 {shlex.quote(str(path))}"
+            )
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -505,7 +511,8 @@ def ensure_private_dir(path: Path) -> None:
     if path.is_symlink():
         raise ConfigError(f"Refusing symlink directory: {path}")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(path, 0o700)
+    if os.name != "nt":
+        os.chmod(path, 0o700)
 
 
 @contextlib.contextmanager
@@ -524,47 +531,64 @@ def acquire_run_lock(project: str, lock_path: Path | None = None) -> Iterator[Pa
     except OSError as exc:
         raise ConfigError(f"Failed to open run lock file {target}: {exc}") from exc
 
-    locked = False
+    lock_backend = ""
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ConfigError(f"Run lock path is not a regular file: {target}")
         if hasattr(os, "getuid") and st.st_uid != os.getuid():
             raise ConfigError(f"Run lock file is not owned by current user: {target}")
-        if stat.S_IMODE(st.st_mode) != 0o600:
+        if os.name != "nt" and stat.S_IMODE(st.st_mode) != 0o600:
             raise ConfigError(f"Run lock file mode must be 0600 (got {oct(stat.S_IMODE(st.st_mode))}): {target}")
 
-        if fcntl is None:
-            raise ConfigError(
-                "Exclusive file locking (fcntl.flock) is unavailable on this platform; "
-                "refusing to dispatch without serial lock protection."
-            )
-
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            locked = True
-        except BlockingIOError as exc:
-            holder: dict[str, Any] = {}
+        if os.name == "nt":
+            if msvcrt is None:
+                raise ConfigError(
+                    "Exclusive file locking (msvcrt.locking) is unavailable on this Windows Python build; "
+                    "refusing to dispatch without serial lock protection."
+                )
             try:
                 os.lseek(fd, 0, os.SEEK_SET)
-                raw = os.read(fd, 4096).decode("utf-8", errors="replace").strip()
-                if raw:
-                    parsed = json.loads(raw)
-                    if isinstance(parsed, dict):
-                        holder = parsed
-            except (OSError, json.JSONDecodeError):
-                holder = {}
-            holder_desc = (
-                f"pid={holder.get('pid')}, project={holder.get('project')}, started_at={holder.get('started_at')}"
-                if holder
-                else "unknown holder"
-            )
-            raise RunLockError(
-                f"Another remote Claude run is already in progress ({holder_desc}). "
-                "Serial execution is enforced across local callers; wait for the active task to finish.",
-                lock_path=str(target),
-                holder=holder,
-            ) from exc
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                lock_backend = "msvcrt"
+            except OSError as exc:
+                raise RunLockError(
+                    "Another remote Claude run is already in progress on this Windows machine. "
+                    "Serial execution is enforced across local callers; wait for the active task to finish.",
+                    lock_path=str(target),
+                    holder={},
+                ) from exc
+        else:
+            if fcntl is None:
+                raise ConfigError(
+                    "Exclusive file locking (fcntl.flock) is unavailable on this platform; "
+                    "refusing to dispatch without serial lock protection."
+                )
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_backend = "fcntl"
+            except BlockingIOError as exc:
+                holder: dict[str, Any] = {}
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    raw = os.read(fd, 4096).decode("utf-8", errors="replace").strip()
+                    if raw:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict):
+                            holder = parsed
+                except (OSError, json.JSONDecodeError):
+                    holder = {}
+                holder_desc = (
+                    f"pid={holder.get('pid')}, project={holder.get('project')}, started_at={holder.get('started_at')}"
+                    if holder
+                    else "unknown holder"
+                )
+                raise RunLockError(
+                    f"Another remote Claude run is already in progress ({holder_desc}). "
+                    "Serial execution is enforced across local callers; wait for the active task to finish.",
+                    lock_path=str(target),
+                    holder=holder,
+                ) from exc
 
         meta = {
             "pid": os.getpid(),
@@ -577,13 +601,19 @@ def acquire_run_lock(project: str, lock_path: Path | None = None) -> Iterator[Pa
         os.fsync(fd)
         yield target
     finally:
-        if locked and fcntl is not None:
+        if lock_backend == "fcntl" and fcntl is not None:
             try:
                 os.ftruncate(fd, 0)
             except OSError:
                 pass
             try:
                 fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        elif lock_backend == "msvcrt" and msvcrt is not None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
             except OSError:
                 pass
         try:
@@ -614,6 +644,8 @@ def read_history(history_path: Path | None = None) -> list[dict[str, Any]]:
 def append_history(entry: dict[str, Any], history_path: Path | None = None) -> None:
     target = history_path or DEFAULT_HISTORY_PATH
     ensure_private_dir(target.parent)
+    if target.is_symlink():
+        raise ConfigError(f"Refusing symlink history file: {target}")
     flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -622,7 +654,8 @@ def append_history(entry: dict[str, Any], history_path: Path | None = None) -> N
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise OSError(f"History path is not a regular file: {target}")
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
@@ -729,7 +762,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     else:
         tmp_fd, tmp_name = tempfile.mkstemp(prefix=".config.env.", dir=str(target.parent))
         try:
-            os.fchmod(tmp_fd, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(tmp_fd, 0o600)
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                 f.write(content)
             os.replace(tmp_name, target)
@@ -784,13 +818,25 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks["remote_rsync_ok"] = "RSYNC_OK" in out
     checks["remote_projects_dir_exists"] = "PROJECTS_DIR_OK" in out
     checks["remote_scratch_dir_exists"] = "SCRATCH_DIR_OK" in out
-    ok = all(
-        checks[k]
-        for k in ("local_ssh", "local_rsync", "config_mode_ok", "remote_user_non_root", "ssh_connected", "remote_claude_ok", "remote_rsync_ok")
-    )
+    checks["sync_ready"] = bool(checks["local_rsync"] and checks["remote_rsync_ok"])
+    required_keys = ["local_ssh", "config_mode_ok", "remote_user_non_root", "ssh_connected", "remote_claude_ok"]
+    if os.name != "nt":
+        required_keys.extend(["local_rsync", "remote_rsync_ok"])
+    ok = all(checks[k] for k in required_keys)
     result: dict[str, Any] = {"ok": ok, "checks": checks}
+    warnings: list[str] = []
+    if os.name == "nt" and not checks["sync_ready"]:
+        missing_side = []
+        if not checks["local_rsync"]:
+            missing_side.append("local Windows")
+        if checks["ssh_connected"] and not checks["remote_rsync_ok"]:
+            missing_side.append("remote host")
+        if missing_side:
+            warnings.append(f"rsync missing on {' and '.join(missing_side)}; sync is unavailable until rsync is installed (or use WSL2).")
     if cfg["ssh_user"] == "root":
-        result["warning"] = "RCD_SSH_USER is 'root'. For least-privilege rsync, prefer a dedicated non-root SSH user."
+        warnings.append("RCD_SSH_USER is 'root'. For least-privilege rsync, prefer a dedicated non-root SSH user.")
+    if warnings:
+        result["warning"] = " | ".join(warnings)
     if r.returncode != 0:
         result["stderr"] = truncate_text(r.stderr.strip(), 4096)
     print(json.dumps(result, ensure_ascii=False, indent=2))

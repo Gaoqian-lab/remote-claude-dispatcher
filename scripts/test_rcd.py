@@ -518,6 +518,40 @@ class RunLockTests(unittest.TestCase):
             self.assertEqual(payload["error_type"], "concurrent_run_blocked")
             self.assertEqual(payload["holder"].get("project"), "proj_a")
 
+    def test_windows_msvcrt_lock_acquire_block_and_unlock(self) -> None:
+        lock_path = self.tmp / "win.lock"
+        calls: list[tuple[int, int]] = []
+
+        class FakeMsvcrt:
+            LK_NBLCK = 2
+            LK_UNLCK = 0
+
+            def __init__(self, busy: bool = False) -> None:
+                self.busy = busy
+
+            def locking(self, _fd: int, mode: int, nbytes: int) -> None:
+                calls.append((mode, nbytes))
+                if mode == self.LK_NBLCK and self.busy:
+                    raise OSError("locked by another process")
+
+        with mock.patch.object(rcd.os, "name", "nt"), \
+             mock.patch.object(rcd, "msvcrt", FakeMsvcrt(busy=False)):
+            with rcd.acquire_run_lock("win_proj", lock_path=lock_path):
+                pass
+        self.assertEqual(calls, [(2, 1), (0, 1)])
+
+        with mock.patch.object(rcd.os, "name", "nt"), \
+             mock.patch.object(rcd, "msvcrt", FakeMsvcrt(busy=True)):
+            with self.assertRaises(rcd.RunLockError):
+                with rcd.acquire_run_lock("win_proj", lock_path=lock_path):
+                    pass
+
+        with mock.patch.object(rcd.os, "name", "nt"), \
+             mock.patch.object(rcd, "msvcrt", None):
+            with self.assertRaises(rcd.ConfigError):
+                with rcd.acquire_run_lock("win_proj", lock_path=lock_path):
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()
